@@ -13,6 +13,7 @@ struct SettingsView: View {
             Picker("Check for updates every", selection: $model.checkIntervalHours) {
                 ForEach(Self.intervalChoices, id: \.self) { Text($0 == 1 ? "hour" : "\($0) hours").tag($0) }
             }
+            SigningSection(chosenTeam: $model.signingTeam)
             tokenSection
             Spacer(minLength: 0)
             HStack {
@@ -21,7 +22,7 @@ struct SettingsView: View {
             }
         }
         .padding(20)
-        .frame(width: 460, height: 360)
+        .frame(width: 460, height: 500)
     }
 
     private var tokenSection: some View {
@@ -33,6 +34,47 @@ struct SettingsView: View {
                 Text("Add an app first; its host will show up here.").foregroundStyle(.secondary)
             }
             ForEach(model.hosts, id: \.self) { TokenRow(host: $0) }
+        }
+    }
+}
+
+private struct SigningSection: View {
+    @Binding var chosenTeam: String?
+
+    @State private var identities: [SigningIdentity] = []
+    @State private var hasLoaded = false
+    @State private var errorText: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Sign apps with", selection: $chosenTeam) {
+                Text("Nothing, keep them as published").tag(String?.none)
+                ForEach(teams, id: \.self) { Text(label(for: $0)).tag(String?.some($0)) }
+            }
+            Text("Apps without an Apple developer team ask for the keychain password after every update. Signing them with your own certificate stops that from the next update on. Create an Apple Development certificate in Xcode under Settings, Accounts, Manage Certificates.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let errorText { Text(errorText).font(.caption).foregroundStyle(.red) }
+        }
+        .task { await load() }
+    }
+
+    /// One entry per team, because a renewal leaves two certificates for a while. The chosen team stays listed without one.
+    private var teams: [String] {
+        Set(identities.map(\.team)).union([chosenTeam].compactMap { $0 }).sorted()
+    }
+
+    private func label(for team: String) -> String {
+        if let identity = identities.first(where: { $0.team == team }) { return "\(identity.name), team \(team)" }
+        return hasLoaded ? "Team \(team) (no valid certificate)" : "Team \(team)"
+    }
+
+    private func load() async {
+        do {
+            identities = try await SigningIdentityFinder().findAll()
+            hasLoaded = true
+        } catch {
+            errorText = ErrorDescription.text(for: error)
         }
     }
 }
