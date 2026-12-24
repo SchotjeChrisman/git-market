@@ -1,0 +1,63 @@
+import XCTest
+@testable import GitMarketCore
+
+/// A self-signed certificate in its own keychain file, standing in for an Apple-issued one that CI does not have.
+struct ThrowawayCertificate {
+    static let team = "TESTTEAM01"
+
+    let identity: SigningIdentity
+    private let keychain: URL
+    private let trustedByApple = "anchor apple generic and "
+
+    static func make(in directory: URL) async throws -> ThrowawayCertificate {
+        let runner = ProcessRunner.live
+        let password = "throwaway"
+        let config = directory.appendingPathComponent("certificate.cnf")
+        let key = directory.appendingPathComponent("key.pem").path
+        let certificate = directory.appendingPathComponent("certificate.pem").path
+        let archive = directory.appendingPathComponent("identity.p12").path
+        let keychain = directory.appendingPathComponent("signing.keychain-db")
+
+        try """
+        [req]
+        distinguished_name = subject
+        x509_extensions = signing
+        prompt = no
+        [subject]
+        CN = Git Market test
+        OU = \(team)
+        [signing]
+        keyUsage = critical, digitalSignature
+        extendedKeyUsage = critical, codeSigning
+        """.write(to: config, atomically: true, encoding: .utf8)
+
+        let commands = [
+            Command("/usr/bin/openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-config", config.path, "-keyout", key, "-out", certificate]),
+            Command("/usr/bin/openssl", ["pkcs12", "-export", "-inkey", key, "-in", certificate, "-out", archive, "-passout", "pass:\(password)"]),
+            Command("/usr/bin/security", ["create-keychain", "-p", password, keychain.path]),
+            Command("/usr/bin/security", ["unlock-keychain", "-p", password, keychain.path]),
+            Command("/usr/bin/security", ["import", archive, "-P", password, "-k", keychain.path, "-T", "/usr/bin/codesign"]),
+            Command("/usr/bin/security", ["set-key-partition-list", "-S", "apple-tool:,apple:,codesign:", "-s", "-k", password, keychain.path]),
+        ]
+        for command in commands { _ = try await runner.runChecked(command) }
+
+        _ = try await runner.runChecked(Command("/usr/bin/openssl", ["x509", "-in", certificate, "-outform", "DER", "-out", certificate + ".der"]))
+        let reference = try XCTUnwrap(SecCertificateCreateWithData(nil, Data(contentsOf: URL(fileURLWithPath: certificate + ".der")) as CFData))
+        let unit = try XCTUnwrap(CertificateReader.organizationalUnit(of: reference))
+        let identity = SigningIdentity(name: "Git Market test", team: unit, certificateHash: CertificateReader.hash(of: reference))
+        return ThrowawayCertificate(identity: identity, keychain: keychain)
+    }
+
+    /// Runs the real tools, but signs from the throwaway keychain and drops the demand that Apple issued the certificate.
+    var runner: ProcessRunner {
+        ProcessRunner { command in
+            guard command.arguments.contains(identity.certificateHash) else { return try await ProcessRunner.live.run(command) }
+            let arguments = command.arguments.map { $0.replacingOccurrences(of: trustedByApple, with: "") }
+            return try await ProcessRunner.live.run(Command(command.executable, ["--keychain", keychain.path] + arguments))
+        }
+    }
+
+    func remove() async throws {
+        _ = try await ProcessRunner.live.run(Command("/usr/bin/security", ["delete-keychain", keychain.path]))
+    }
+}

@@ -30,4 +30,15 @@ final class SignatureInfoTests: XCTestCase {
         XCTAssertNil(SigningPolicy.changesTeam(from: .unsigned, to: .unsigned))
         XCTAssertNil(SigningPolicy.changesTeam(from: nil, to: .team("B")))
     }
+
+    func testLocallySignedBundleIsJudgedByThePublisherSignatureItCameWith() {
+        let recorded = RecordedInstall(publisherSignature: .adHoc, localSigningTeam: "MINE")
+        XCTAssertEqual(SigningPolicy.publisherSignature(onDisk: .team("MINE"), recorded: recorded), .adHoc)
+    }
+
+    func testBundleReplacedOutsideGitMarketIsJudgedByWhatIsOnDisk() {
+        let recorded = RecordedInstall(publisherSignature: .adHoc, localSigningTeam: "MINE")
+        XCTAssertEqual(SigningPolicy.publisherSignature(onDisk: .team("A"), recorded: recorded), .team("A"))
+        XCTAssertEqual(SigningPolicy.publisherSignature(onDisk: .team("A"), recorded: RecordedInstall()), .team("A"))
+    }
 }

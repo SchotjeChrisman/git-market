@@ -5,7 +5,7 @@ import Foundation
 public struct SigningIdentityFinder {
     private static let listValidIdentities = Command("/usr/bin/security", ["find-identity", "-v", "-p", "codesigning"])
     private static let usableNamePrefixes = ["Apple Development: ", "Developer ID Application: "]
-    private static let teamPattern = "^[A-Z0-9]{10}$"
+    private static let teamPattern = "^[A-Z0-9]{10}\\z"
 
     private let runner: ProcessRunner
     private let organizationalUnitsByHash: () throws -> [String: String]

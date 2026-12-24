@@ -29,4 +29,11 @@ public enum SigningPolicy {
         guard case .team(let previousTeam)? = previous, new != .team(previousTeam) else { return nil }
         return previousTeam
     }
+
+    /// The publisher's signature behind the installed bundle. A bundle Git Market signed itself shows
+    /// the user's own team, so the signature recorded at download time stands in for it.
+    static func publisherSignature(onDisk: SignatureInfo, recorded: RecordedInstall) -> SignatureInfo? {
+        guard let localTeam = recorded.localSigningTeam, onDisk == .team(localTeam) else { return onDisk }
+        return recorded.publisherSignature
+    }
 }

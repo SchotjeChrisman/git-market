@@ -4,18 +4,44 @@ public struct InstallRequest {
     public let packageURL: URL
     public let kind: PackageKind
     public let allowSigningTeamChange: Bool
+    public let recordedInstall: RecordedInstall
+    public let identifiersOfOtherApps: Set<String>
 
-    public init(packageURL: URL, kind: PackageKind, allowSigningTeamChange: Bool = false) {
+    public init(
+        packageURL: URL,
+        kind: PackageKind,
+        allowSigningTeamChange: Bool = false,
+        recordedInstall: RecordedInstall = RecordedInstall(),
+        identifiersOfOtherApps: Set<String> = []
+    ) {
         self.packageURL = packageURL
         self.kind = kind
         self.allowSigningTeamChange = allowSigningTeamChange
+        self.recordedInstall = recordedInstall
+        self.identifiersOfOtherApps = identifiersOfOtherApps
+    }
+}
+
+/// What Git Market remembered about the version it installed before.
+public struct RecordedInstall: Equatable {
+    public let bundleIdentifier: String?
+    public let publisherSignature: SignatureInfo?
+    public let localSigningTeam: String?
+
+    public init(bundleIdentifier: String? = nil, publisherSignature: SignatureInfo? = nil, localSigningTeam: String? = nil) {
+        self.bundleIdentifier = bundleIdentifier
+        self.publisherSignature = publisherSignature
+        self.localSigningTeam = localSigningTeam
     }
 }
 
 public struct InstallOutcome: Equatable {
     /// Nil for `.pkg` files: the installer decides where things go, so only the tag is tracked.
     public let bundleURL: URL?
+    /// The signature the app had before Git Market added the user's own.
     public let signature: SignatureInfo?
+    public let bundleIdentifier: BundleIdentifier?
+    public let localSigningTeam: String?
 }
 
 public struct Installer {
@@ -23,17 +49,23 @@ public struct Installer {
     private let fileManager: FileManager
     private let installDirectory: URL
     private let terminateRunningApp: (URL) async -> Void
+    private let signingIdentity: () async throws -> SigningIdentity?
 
+    private var inspector: SignatureInspector { SignatureInspector(runner: runner) }
+
+    /// `signingIdentity` answers nil when apps should keep the signature they were published with.
     public init(
         installDirectory: URL,
         runner: ProcessRunner = .live,
         fileManager: FileManager = .default,
-        terminateRunningApp: @escaping (URL) async -> Void = RunningApps.terminate
+        terminateRunningApp: @escaping (URL) async -> Void = RunningApps.terminate,
+        signingIdentity: @escaping () async throws -> SigningIdentity? = { nil }
     ) {
         self.installDirectory = installDirectory
         self.runner = runner
         self.fileManager = fileManager
         self.terminateRunningApp = terminateRunningApp
+        self.signingIdentity = signingIdentity
     }
 
     public func install(_ request: InstallRequest) async throws -> InstallOutcome {
@@ -45,13 +77,13 @@ public struct Installer {
         switch request.kind {
         case .installerPackage:
             try await installPackage(request.packageURL, workDirectory: workDirectory)
-            return InstallOutcome(bundleURL: nil, signature: nil)
+            return InstallOutcome(bundleURL: nil, signature: nil, bundleIdentifier: nil, localSigningTeam: nil)
         case .diskImage:
             let staged = try await stageFromDiskImage(request.packageURL, workDirectory: workDirectory)
-            return try await installBundle(staged, allowTeamChange: request.allowSigningTeamChange)
+            return try await installBundle(staged, request: request)
         case .archive:
             let staged = try await stageFromArchive(request.packageURL, workDirectory: workDirectory)
-            return try await installBundle(staged, allowTeamChange: request.allowSigningTeamChange)
+            return try await installBundle(staged, request: request)
         }
     }
 
@@ -89,20 +121,18 @@ public struct Installer {
         return staged
     }
 
-    private func installBundle(_ staged: URL, allowTeamChange: Bool) async throws -> InstallOutcome {
+    private func installBundle(_ staged: URL, request: InstallRequest) async throws -> InstallOutcome {
         let destination = installDirectory.appendingPathComponent(staged.lastPathComponent)
-        let inspector = SignatureInspector(runner: runner)
-
-        let incomingSignature = try await inspector.inspect(staged)
         let isReplacing = fileManager.fileExists(atPath: destination.path)
-        var installedSignature: SignatureInfo?
-        if isReplacing { installedSignature = try await inspector.inspect(destination) }
-        if !allowTeamChange, let previousTeam = SigningPolicy.changesTeam(from: installedSignature, to: incomingSignature) {
-            throw InstallError.signingTeamChanged(previous: previousTeam, new: incomingSignature)
-        }
 
         _ = try await runner.runChecked(InstallCommands.removeQuarantine(from: staged))
+        // Before the team check: a tampered bundle still names its old team until its broken signature is replaced.
         try await ensureRunnableSignature(staged)
+        let publisherSignature = try await inspector.inspect(staged)
+        if isReplacing && !request.allowSigningTeamChange {
+            try await requireSameTeam(installed: destination, incoming: publisherSignature, recorded: request.recordedInstall)
+        }
+        let localSigningTeam = try await signLocally(staged, publisherSignature: publisherSignature, request: request)
 
         if isReplacing {
             await terminateRunningApp(destination)
@@ -111,7 +141,20 @@ public struct Installer {
             try fileManager.createDirectory(at: installDirectory, withIntermediateDirectories: true)
             try fileManager.moveItem(at: staged, to: destination)
         }
-        return InstallOutcome(bundleURL: destination, signature: try await inspector.inspect(destination))
+        return InstallOutcome(
+            bundleURL: destination,
+            signature: publisherSignature,
+            bundleIdentifier: BundleIdentifier.read(fromBundleAt: destination),
+            localSigningTeam: localSigningTeam
+        )
+    }
+
+    private func requireSameTeam(installed: URL, incoming: SignatureInfo, recorded: RecordedInstall) async throws {
+        let onDisk = try await inspector.inspect(installed)
+        let previous = SigningPolicy.publisherSignature(onDisk: onDisk, recorded: recorded)
+        if let previousTeam = SigningPolicy.changesTeam(from: previous, to: incoming) {
+            throw InstallError.signingTeamChanged(previous: previousTeam, new: incoming)
+        }
     }
 
     /// Apple Silicon refuses unsigned code, and a bundle whose signature no longer verifies is as good as unsigned.
@@ -119,5 +162,29 @@ public struct Installer {
         let verification = try await runner.run(InstallCommands.verifySignature(of: bundle))
         guard verification.status != 0 else { return }
         _ = try await runner.runChecked(InstallCommands.adHocSign(bundle))
+    }
+
+    /// Gives an app without a developer team the user's own, so the keychain recognises it after an update.
+    /// Returns the team it signed with, or nil when the bundle was left as it is.
+    private func signLocally(_ bundle: URL, publisherSignature: SignatureInfo, request: InstallRequest) async throws -> String? {
+        if case .team = publisherSignature { return nil }
+        guard let identity = try await signingIdentity() else { return nil }
+
+        let identifier = try usableIdentifier(of: bundle, request: request)
+        _ = try await runner.runChecked(InstallCommands.sign(bundle, as: identifier, with: identity))
+        _ = try await runner.runChecked(InstallCommands.verifySignature(of: bundle))
+        return identity.team
+    }
+
+    /// Apps signed locally share one team, so only the identifier keeps them out of each other's keychain items.
+    private func usableIdentifier(of bundle: URL, request: InstallRequest) throws -> BundleIdentifier {
+        guard let identifier = BundleIdentifier.read(fromBundleAt: bundle) else { throw InstallError.unusableBundleIdentifier }
+        if let previous = request.recordedInstall.bundleIdentifier, previous != identifier.text {
+            throw InstallError.bundleIdentifierChanged(previous: previous, new: identifier.text)
+        }
+        if request.identifiersOfOtherApps.contains(identifier.text) {
+            throw InstallError.bundleIdentifierBelongsToOtherApp(identifier.text)
+        }
+        return identifier
     }
 }

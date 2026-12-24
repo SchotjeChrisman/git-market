@@ -37,6 +37,19 @@ enum InstallCommands {
         Command("/usr/bin/codesign", ["--force", "--deep", "--sign", "-", bundle.path])
     }
 
+    /// Signs the outer bundle only. Nested code keeps its own signature, so a helper cannot use this
+    /// signature to pass for another app.
+    static func sign(_ bundle: URL, as identifier: BundleIdentifier, with identity: SigningIdentity) -> Command {
+        Command("/usr/bin/codesign", [
+            "--force",
+            "--sign", identity.certificateHash,
+            "--identifier", identifier.text,
+            "--preserve-metadata=entitlements,flags",
+            "--requirements", "=\(identity.designatedRequirement(for: identifier))",
+            bundle.path,
+        ])
+    }
+
     static func describeSignature(of bundle: URL) -> Command {
         Command("/usr/bin/codesign", ["-dv", "--verbose=4", bundle.path])
     }
