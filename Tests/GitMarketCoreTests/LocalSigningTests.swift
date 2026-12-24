@@ -76,8 +76,7 @@ final class LocalSigningTests: XCTestCase {
         XCTAssertEqual(first.localSigningTeam, ThrowawayCertificate.team)
         XCTAssertEqual(first.bundleIdentifier?.text, Self.identifier)
 
-        let recorded = RecordedInstall(bundleIdentifier: Self.identifier, publisherSignature: .adHoc, localSigningTeam: first.localSigningTeam)
-        _ = try await installer.install(InstallRequest(packageURL: makeRelease("two"), kind: .archive, recordedInstall: recorded))
+        _ = try await installer.install(InstallRequest(packageURL: makeRelease("two"), kind: .archive, recordedInstall: recorded()))
         let secondRequirement = try await requirement(of: bundle)
 
         XCTAssertEqual(firstRequirement, secondRequirement)
@@ -116,21 +115,83 @@ final class LocalSigningTests: XCTestCase {
 
         await assertInstall(
             with: installer,
-            InstallRequest(packageURL: update, kind: .archive, identifiersOfOtherApps: [Self.identifier]),
+            InstallRequest(packageURL: update, kind: .archive, recordedInstall: recorded(), identifiersOfOtherApps: [Self.identifier]),
             failsWith: InstallError.bundleIdentifierBelongsToOtherApp(Self.identifier)
         )
         await assertInstall(
             with: installer,
-            InstallRequest(packageURL: update, kind: .archive, recordedInstall: RecordedInstall(bundleIdentifier: "dev.other")),
+            InstallRequest(packageURL: update, kind: .archive, recordedInstall: recorded(identifier: "dev.other")),
             failsWith: InstallError.bundleIdentifierChanged(previous: "dev.other", new: Self.identifier)
         )
         await assertInstall(
             with: makeInstaller { throw SigningIdentityError.noValidCertificate(team: ThrowawayCertificate.team) },
-            InstallRequest(packageURL: update, kind: .archive),
+            InstallRequest(packageURL: update, kind: .archive, recordedInstall: recorded()),
             failsWith: SigningIdentityError.noValidCertificate(team: ThrowawayCertificate.team)
         )
         let output = try await run(executable, [])
         XCTAssertEqual(output.standardOutput, "one\n")
+    }
+
+    func testTeamCheckSeesThroughTheLocalSignature() async throws {
+        let identity = certificate.identity
+        let installer = makeInstaller { identity }
+        _ = try await installer.install(InstallRequest(packageURL: makeRelease("one"), kind: .archive))
+        let update = try await makeRelease("two")
+
+        await assertInstall(
+            with: installer,
+            InstallRequest(packageURL: update, kind: .archive, recordedInstall: recorded(publisher: .team("PUBLISHER1"))),
+            failsWith: InstallError.signingTeamChanged(previous: "PUBLISHER1", new: .adHoc)
+        )
+        await assertInstall(
+            with: installer,
+            InstallRequest(packageURL: update, kind: .archive),
+            failsWith: InstallError.signingTeamChanged(previous: ThrowawayCertificate.team, new: .adHoc)
+        )
+        _ = try await installer.install(InstallRequest(packageURL: update, kind: .archive, recordedInstall: recorded()))
+    }
+
+    func testServiceRemembersTheLocalSignatureAndPassesOnOtherAppsIdentifiers() async throws {
+        let identity = certificate.identity
+        let zip = try await makeRelease("one")
+        let releases = """
+        [{"tag_name":"v1","name":null,"prerelease":false,"draft":false,"published_at":"2026-11-01T00:00:00Z","html_url":null,
+          "assets":[{"name":"Signed.zip","size":1,"browser_download_url":"https://example.com/Signed.zip"}]}]
+        """
+        let downloads = work.appendingPathComponent("downloads")
+        let service = MarketService(
+            fetcher: ReleaseFetcher(httpClient: HTTPClient { request in
+                (Data(releases.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }),
+            downloader: AssetDownloader { _ in
+                let folder = downloads.appendingPathComponent(UUID().uuidString)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let copy = folder.appendingPathComponent("Signed.zip")
+                try FileManager.default.copyItem(at: zip, to: copy)
+                return copy
+            },
+            installer: makeInstaller { identity },
+            tokenForHost: { _ in nil },
+            architecture: .arm64
+        )
+        let app = TrackedApp(location: try ForgeLocation(parsing: "github.com/owner/signed"), displayName: "Signed")
+
+        let installed = try await service.install(app)
+        XCTAssertEqual(installed.localSigningTeam, ThrowawayCertificate.team)
+        XCTAssertEqual(installed.installedSignature, .adHoc)
+        let updated = try await service.install(installed)
+        XCTAssertEqual(updated.localSigningTeam, ThrowawayCertificate.team)
+
+        do {
+            _ = try await service.install(updated, identifiersOfOtherApps: [Self.identifier])
+            XCTFail("expected an error")
+        } catch {
+            XCTAssertEqual(error as? InstallError, .bundleIdentifierBelongsToOtherApp(Self.identifier))
+        }
+    }
+
+    private func recorded(identifier: String = LocalSigningTests.identifier, publisher: SignatureInfo = .adHoc) -> RecordedInstall {
+        RecordedInstall(bundleIdentifier: identifier, publisherSignature: publisher, localSigningTeam: ThrowawayCertificate.team)
     }
 
     private func assertInstall<Failure: Error & Equatable>(

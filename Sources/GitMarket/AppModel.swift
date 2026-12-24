@@ -147,7 +147,7 @@ final class AppModel: ObservableObject {
             if isItself(app), let path = installed.installedBundlePath { relaunch(bundlePath: path) }
         } catch InstallError.signingTeamChanged(let previousTeam, let newSignature) {
             activity[id] = nil
-            teamChangePrompt = TeamChangePrompt(appID: id, message: Self.teamChangeMessage(app.displayName, previousTeam, newSignature))
+            teamChangePrompt = TeamChangePrompt(appID: id, message: teamChangeMessage(app.displayName, previousTeam, newSignature))
         } catch {
             activity[id] = .failed(ErrorDescription.text(for: error))
         }
@@ -224,7 +224,11 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private static func teamChangeMessage(_ name: String, _ previousTeam: String, _ new: SignatureInfo) -> String {
+    private func teamChangeMessage(_ name: String, _ previousTeam: String, _ new: SignatureInfo) -> String {
+        if previousTeam == signingTeam {
+            return "The installed \(name) is signed with your own certificate, but Git Market has no record of installing it from this repository. "
+                + "That is expected if you removed the app from the list and added it again. Otherwise this download would replace a different app."
+        }
         let newDescription: String
         switch new {
         case .team(let team): newDescription = "developer team \(team)"

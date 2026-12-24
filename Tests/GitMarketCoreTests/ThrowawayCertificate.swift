@@ -59,10 +59,16 @@ struct ThrowawayCertificate {
         )
     }
 
-    /// Runs the real tools, but signs from the throwaway keychain and drops the demand that Apple issued the certificate.
+    /// Runs the real tools, but signs from the throwaway keychain and makes the certificate look Apple-issued:
+    /// drops that demand from the requirement, and reports the team codesign only shows for Apple's certificates.
     var runner: ProcessRunner {
         ProcessRunner { command in
-            guard command.arguments.contains(identity.certificateHash) else { return try await ProcessRunner.live.run(command) }
+            guard command.arguments.contains(identity.certificateHash) else {
+                let result = try await ProcessRunner.live.run(command)
+                guard result.standardError.contains("Authority=\(identity.name)") else { return result }
+                let description = result.standardError.replacingOccurrences(of: "TeamIdentifier=not set", with: "TeamIdentifier=\(identity.team)")
+                return ProcessResult(status: result.status, standardOutput: result.standardOutput, standardError: description)
+            }
             let arguments = command.arguments.map { $0.replacingOccurrences(of: trustedByApple, with: "") }
             return try await ProcessRunner.live.run(Command(command.executable, ["--keychain", keychain.path] + arguments))
         }
