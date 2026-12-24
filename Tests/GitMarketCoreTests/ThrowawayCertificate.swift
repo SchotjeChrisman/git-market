@@ -41,12 +41,22 @@ struct ThrowawayCertificate {
             Command("/usr/bin/security", ["set-key-partition-list", "-S", "apple-tool:,apple:,codesign:", "-s", "-k", password, keychain.path]),
         ]
         for command in commands { _ = try await runner.runChecked(command) }
+        try await addToSearchList(keychain)
 
         _ = try await runner.runChecked(Command("/usr/bin/openssl", ["x509", "-in", certificate, "-outform", "DER", "-out", certificate + ".der"]))
         let reference = try XCTUnwrap(SecCertificateCreateWithData(nil, Data(contentsOf: URL(fileURLWithPath: certificate + ".der")) as CFData))
         let unit = try XCTUnwrap(CertificateReader.organizationalUnit(of: reference))
         let identity = SigningIdentity(name: "Git Market test", team: unit, certificateHash: CertificateReader.hash(of: reference))
         return ThrowawayCertificate(identity: identity, keychain: keychain)
+    }
+
+    /// codesign only finds identities in listed keychains. Deleting the keychain takes it off the list again.
+    private static func addToSearchList(_ keychain: URL) async throws {
+        let listing = try await ProcessRunner.live.runChecked(Command("/usr/bin/security", ["list-keychains", "-d", "user"])).standardOutput
+        let listed = listing.split(separator: "\n").map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " \"")) }
+        _ = try await ProcessRunner.live.runChecked(
+            Command("/usr/bin/security", ["list-keychains", "-d", "user", "-s"] + listed + [keychain.path])
+        )
     }
 
     /// Runs the real tools, but signs from the throwaway keychain and drops the demand that Apple issued the certificate.
