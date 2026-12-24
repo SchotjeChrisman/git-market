@@ -17,6 +17,7 @@ struct TeamChangePrompt {
 @MainActor
 final class AppModel: ObservableObject {
     private static let intervalKey = "checkIntervalHours"
+    private nonisolated static let signingTeamKey = "signingTeam"
     private static let defaultIntervalHours = 6
     private static let secondsPerHour: TimeInterval = 3600
     private static let applicationsDirectory = URL(fileURLWithPath: "/Applications")
@@ -35,15 +36,23 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// The team whose certificate signs apps that have no Apple team; nil leaves them as published.
+    @Published var signingTeam: String? {
+        didSet { UserDefaults.standard.set(signingTeam, forKey: Self.signingTeamKey) }
+    }
+
     private let store = TrackedAppStore()
-    private let service = MarketService(installer: Installer(installDirectory: AppModel.applicationsDirectory))
+    private let service = MarketService(
+        installer: Installer(installDirectory: AppModel.applicationsDirectory, signingIdentity: AppModel.chosenSigningIdentity)
+    )
     private var scheduler: NSBackgroundActivityScheduler?
 
     init() {
         let stored = UserDefaults.standard.integer(forKey: Self.intervalKey)
         checkIntervalHours = stored > 0 ? stored : Self.defaultIntervalHours
+        signingTeam = UserDefaults.standard.string(forKey: Self.signingTeamKey)
         do {
-            apps = try store.load()
+            apps = try store.load().map { $0.withBundleIdentifierFromDisk() }
         } catch {
             errorMessage = "Could not read the app list: \(ErrorDescription.text(for: error))"
         }
@@ -116,7 +125,11 @@ final class AppModel: ObservableObject {
         guard let app = apps.first(where: { $0.id == id }) else { return }
         activity[id] = .installing
         do {
-            let installed = try await service.install(app, allowSigningTeamChange: allowSigningTeamChange)
+            let installed = try await service.install(
+                app,
+                allowSigningTeamChange: allowSigningTeamChange,
+                identifiersOfOtherApps: Set(apps.filter { $0.id != id }.compactMap(\.installedBundleIdentifier))
+            )
             mutate(id) {
                 $0.installedTag = installed.installedTag
                 $0.installedAssetName = installed.installedAssetName
@@ -126,6 +139,8 @@ final class AppModel: ObservableObject {
                 $0.latestKnownAssetName = installed.latestKnownAssetName
                 $0.installedBundlePath = installed.installedBundlePath
                 $0.installedSignature = installed.installedSignature
+                $0.installedBundleIdentifier = installed.installedBundleIdentifier
+                $0.localSigningTeam = installed.localSigningTeam
                 $0.lastCheckedAt = installed.lastCheckedAt
             }
             activity[id] = nil
@@ -138,6 +153,12 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Read at install time, so a change in Settings counts for the next install.
+    private nonisolated static func chosenSigningIdentity() async throws -> SigningIdentity? {
+        guard let team = UserDefaults.standard.string(forKey: signingTeamKey) else { return nil }
+        return try await SigningIdentityFinder().find(team: team)
+    }
+
     /// Git Market updates itself like any other tracked app. Skipped when run outside a .app bundle (swift run).
     private func trackItself() {
         guard Bundle.main.bundleURL.pathExtension == "app",
@@ -148,7 +169,7 @@ final class AppModel: ObservableObject {
             var app = TrackedApp(location: location, displayName: AppIdentity.displayName)
             app.installedTag = "v\(version)"
             app.installedBundlePath = Bundle.main.bundlePath
-            apps.append(app)
+            apps.append(app.withBundleIdentifierFromDisk())
             persist()
         } catch {
             errorMessage = "Could not track Git Market itself: \(ErrorDescription.text(for: error))"

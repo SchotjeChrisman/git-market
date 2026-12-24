@@ -141,6 +141,8 @@ final class MarketServiceTests: XCTestCase {
 
         XCTAssertEqual(installed.installedTag, "v1.2.3")
         XCTAssertEqual(installed.installedSignature, .adHoc)
+        XCTAssertEqual(installed.installedBundleIdentifier, "dev.gitmarket.test.Fresh")
+        XCTAssertNil(installed.localSigningTeam)
         XCTAssertEqual(installed.installedBundlePath, applications.appendingPathComponent("Fresh.app").path)
         XCTAssertTrue(FileManager.default.fileExists(atPath: applications.appendingPathComponent("Fresh.app").path))
         XCTAssertFalse(installed.hasUpdate)

@@ -10,7 +10,11 @@ public struct TrackedApp: Equatable, Codable, Identifiable {
     public var installedTag: String?
     public var installedAssetName: String?
     public var installedBundlePath: String?
+    /// The publisher's signature, not the user's own that Git Market may have added.
     public var installedSignature: SignatureInfo?
+    public var installedBundleIdentifier: String?
+    /// The user's team that Git Market signed the installed bundle with, if it did.
+    public var localSigningTeam: String?
     public var installedPublishedAt: Date?
     /// Read from the installed bundle; only used when no install by Git Market recorded which build is present.
     public var installedBundleVersion: String?
@@ -32,6 +36,22 @@ public struct TrackedApp: Equatable, Codable, Identifiable {
         self.displayName = displayName
         self.includePrereleases = includePrereleases
         self.assetNamePattern = assetNamePattern
+    }
+
+    var recordedInstall: RecordedInstall {
+        RecordedInstall(
+            bundleIdentifier: installedBundleIdentifier,
+            publisherSignature: installedSignature,
+            localSigningTeam: localSigningTeam
+        )
+    }
+
+    /// For apps installed before Git Market recorded identifiers.
+    public func withBundleIdentifierFromDisk() -> TrackedApp {
+        guard installedBundleIdentifier == nil, let installedBundlePath else { return self }
+        var app = self
+        app.installedBundleIdentifier = BundleIdentifier.read(fromBundleAt: URL(fileURLWithPath: installedBundlePath))?.text
+        return app
     }
 
     /// Tracked but never installed, and a release is available now.

@@ -73,7 +73,11 @@ public struct MarketService {
         return checked
     }
 
-    public func install(_ app: TrackedApp, allowSigningTeamChange: Bool = false) async throws -> TrackedApp {
+    public func install(
+        _ app: TrackedApp,
+        allowSigningTeamChange: Bool = false,
+        identifiersOfOtherApps: Set<String> = []
+    ) async throws -> TrackedApp {
         let release = try await latestRelease(of: app.location, includePrereleases: app.includePrereleases)
         let asset = try selectAsset(from: release, namePattern: app.assetNamePattern)
         guard let packageKind = PackageKind(fileName: asset.name) else {
@@ -84,7 +88,13 @@ public struct MarketService {
         // Best effort: the download folder is ours alone and the install result matters more.
         defer { try? FileManager.default.removeItem(at: packageURL.deletingLastPathComponent()) }
         let outcome = try await installer.install(
-            InstallRequest(packageURL: packageURL, kind: packageKind, allowSigningTeamChange: allowSigningTeamChange)
+            InstallRequest(
+                packageURL: packageURL,
+                kind: packageKind,
+                allowSigningTeamChange: allowSigningTeamChange,
+                recordedInstall: app.recordedInstall,
+                identifiersOfOtherApps: identifiersOfOtherApps
+            )
         )
 
         var installed = app
@@ -96,6 +106,8 @@ public struct MarketService {
         installed.latestKnownPublishedAt = release.publishedAt
         installed.installedBundlePath = outcome.bundleURL?.path ?? app.installedBundlePath
         installed.installedSignature = outcome.signature ?? app.installedSignature
+        installed.installedBundleIdentifier = outcome.bundleIdentifier?.text ?? app.installedBundleIdentifier
+        installed.localSigningTeam = outcome.localSigningTeam
         installed.lastCheckedAt = now()
         return installed
     }
