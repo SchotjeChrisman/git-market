@@ -91,6 +91,11 @@ final class LocalSigningTests: XCTestCase {
         XCTAssertEqual(output.standardOutput, "two\n")
     }
 
+    func testCertificateInTheKeychainIsFoundByItsHash() throws {
+        let units = try CertificateReader.organizationalUnitsByHash()
+        XCTAssertEqual(units[certificate.identity.certificateHash], ThrowawayCertificate.team)
+    }
+
     func testNestedHelperKeepsItsOwnSignature() async throws {
         let identity = certificate.identity
         let outcome = try await makeInstaller { identity }.install(InstallRequest(packageURL: makeRelease("one"), kind: .archive))

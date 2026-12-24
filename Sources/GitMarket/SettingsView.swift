@@ -51,7 +51,7 @@ private struct SigningSection: View {
                 Text("Nothing, keep them as published").tag(String?.none)
                 ForEach(teams, id: \.self) { Text(label(for: $0)).tag(String?.some($0)) }
             }
-            Text("Apps without an Apple developer team ask for the keychain password after every update. Signing them with your own certificate stops that. The first signed update still asks once per keychain item; choose Always Allow. Create an Apple Development certificate in Xcode under Settings, Accounts, Manage Certificates.")
+            Text("Apps without an Apple developer team ask for the keychain password after every update. Signing them with your own certificate stops that. The first signed update still asks once per keychain item, and codesign may ask once to use the certificate; choose Always Allow. Create an Apple Development certificate in Xcode under Settings, Accounts, Manage Certificates.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let errorText { Text(errorText).font(.caption).foregroundStyle(.red) }
